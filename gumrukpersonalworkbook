@@ -1,0 +1,385 @@
+' Bu modül Gümko Gümrük Müdürlüğü Faturalarını Yükleme Kodu ile birlikte ZMM MASRAF GİRİŞİNE girmemizi sağlıyor.
+
+
+
+' 1. İŞLEM: Aşağıdaki kod faturalara ait xml dosyalarını tek bir excel dosyasında alt alta birleştirir.
+
+
+
+Sub TumDosyalariBirSayfadaTopla()
+    Dim wsHedef As Worksheet
+    Dim wbAcilan As Workbook
+    Dim ws As Worksheet
+    Dim DosyaYolu As String, DosyaAdi As String, DosyaAdiKisa As String
+    Dim sonSatir As Long, SonSatirHedef As Long
+    Dim SecilenKlasor As FileDialog
+    Dim ilkDosya As Boolean
+    Dim i As Long
+    
+    ' "TÜM DOSYALAR" sayfası varsa temizle, yoksa oluştur
+    On Error Resume Next
+    Set wsHedef = ActiveWorkbook.Sheets("TÜM DOSYALAR")
+    If wsHedef Is Nothing Then
+        Set wsHedef = ActiveWorkbook.Sheets.Add
+        wsHedef.Name = "TÜM DOSYALAR"
+    Else
+        wsHedef.Cells.Clear
+    End If
+    On Error GoTo 0
+    
+    ' Kullanıcıya klasörü seçtir
+    Set SecilenKlasor = application.FileDialog(msoFileDialogFolderPicker)
+    If SecilenKlasor.Show <> -1 Then Exit Sub
+    DosyaYolu = SecilenKlasor.SelectedItems(1) & "\"
+    
+    ' Klasördeki tüm Excel dosyalarını bul
+    DosyaAdi = Dir(DosyaYolu & "*.xls*")
+    
+    application.ScreenUpdating = False
+    application.DisplayAlerts = False
+    
+    ilkDosya = True
+    
+    Do While DosyaAdi <> ""
+        Set wbAcilan = Workbooks.Open(DosyaYolu & DosyaAdi)
+        Set ws = wbAcilan.Sheets(1)
+        
+        ' Dosya adını uzantısız al
+        DosyaAdiKisa = Left(DosyaAdi, InStrRev(DosyaAdi, ".") - 1)
+        
+        ' Son satırı bul
+        sonSatir = ws.Cells(ws.Rows.Count, "A").End(xlUp).Row
+        
+        ' Başlık satırını sadece ilk dosyadan al
+        If ilkDosya Then
+            ws.Range("A1:" & ws.Cells(1, ws.Columns.Count).End(xlToLeft).Address).Copy wsHedef.Cells(1, 1)
+            ilkDosya = False
+        End If
+        
+        ' Verileri başlık hariç kopyala
+        If sonSatir > 1 Then
+            SonSatirHedef = wsHedef.Cells(wsHedef.Rows.Count, "A").End(xlUp).Row + 1
+            ws.Range("A2:" & ws.Cells(sonSatir, ws.Columns.Count).End(xlToLeft).Address).Copy _
+                wsHedef.Cells(SonSatirHedef, 1)
+            
+            ' Kopyalanan satırlarda B sütununa dosya adını ekle
+            For i = SonSatirHedef To wsHedef.Cells(wsHedef.Rows.Count, "A").End(xlUp).Row
+                If wsHedef.Cells(i, "B").Value <> "" Then
+                    wsHedef.Cells(i, "B").Value = wsHedef.Cells(i, "B").Value & " - " & DosyaAdiKisa
+                End If
+            Next i
+        End If
+        
+        wbAcilan.Close SaveChanges:=False
+        DosyaAdi = Dir
+    Loop
+    
+    application.ScreenUpdating = True
+    application.DisplayAlerts = True
+    
+    MsgBox "Tüm dosyalar 'TÜM DOSYALAR' sayfasında toplandı ve dosya adları eklendi.", vbInformation
+End Sub
+
+
+
+
+'2. İşlem: Aşağıdaki kod tek bir sayfada birleştirilmiş dosya içerisindeki beyanname numarası ile fatura numarasını ayırmamızı sağlıyor.
+'Buradaki amaç beyanamesini numarasını alıp ZMM İthalat raporundan getirtmek.
+
+
+Sub metnedonustur()
+
+    Columns("B:B").Select
+    Selection.Copy
+    Columns("R:R").Select
+    ActiveSheet.Paste
+    Columns("R:R").Select
+    application.CutCopyMode = False
+    Selection.TextToColumns Destination:=Range("R1"), DataType:=xlFixedWidth, _
+        FieldInfo:=Array(Array(0, 1), Array(18, 1), Array(20, 1), Array(31, 1), Array(34, 1)) _
+        , TrailingMinusNumbers:=True
+    Columns("R:R").EntireColumn.AutoFit
+End Sub
+
+'3. İşlem: Aşağıdaki kod 2. işlemin sonucunda ZMM'den alınan beyanname numaralarına ait yükleme kodlarını ilgili faturanın karşılığına yazmasıdır.
+
+Sub FaturaBeyannameYUKLEME_RenkliTekille()
+    Dim ws As Worksheet
+    Dim lastV As Long, lastW As Long, lastR As Long, lastRow As Long
+    Dim i As Long, sonucSatir As Long, sonucCol As Long
+    Dim renkler As Variant, renkIndex As Long, aktifRenk As Long
+
+    Dim mapWtoXs As Object            ' W -> (unique) X'ler
+    Dim dictFatura As Object         ' Fatura -> (unique) Beyanlar
+    Dim inner As Object
+    Dim fatura As Variant, beyan As Variant, xKey As Variant
+    Dim wVal As String, xVal As String, fVal As String, bVal As String
+
+    Set ws = ActiveSheet
+    application.ScreenUpdating = False
+
+    ' Son satırları hesapla (V, W, R sütunlarının en son kullanılan satırına göre)
+    lastV = ws.Cells(ws.Rows.Count, "V").End(xlUp).Row
+    lastW = ws.Cells(ws.Rows.Count, "W").End(xlUp).Row
+    lastR = ws.Cells(ws.Rows.Count, "R").End(xlUp).Row
+    lastRow = application.WorksheetFunction.Max(lastV, lastW, lastR)
+
+    ' Önce önceki sonuçları ve renklendirmeyi temizle
+    On Error Resume Next
+    ws.Range("Z:AZ").ClearContents
+    ws.Range("W:X,Z:AZ").Interior.ColorIndex = xlColorIndexNone
+    On Error GoTo 0
+
+    ' Map'leri oluştur
+    Set mapWtoXs = CreateObject("Scripting.Dictionary")
+    Set dictFatura = CreateObject("Scripting.Dictionary")
+
+    ' --- 1) W ve X sütunlarından "W -> benzersiz X listesi" oluştur ---
+    For i = 2 To lastRow
+        wVal = Trim(CStr(ws.Cells(i, "W").Value))
+        xVal = CStr(ws.Cells(i, "X").Value)
+        If wVal <> "" Then
+            If Not mapWtoXs.exists(wVal) Then
+                Set inner = CreateObject("Scripting.Dictionary")
+                If xVal <> "" Then inner.Add xVal, 1
+                mapWtoXs.Add wVal, inner
+            Else
+                If xVal <> "" Then
+                    If Not mapWtoXs(wVal).exists(xVal) Then mapWtoXs(wVal).Add xVal, 1
+                End If
+            End If
+        End If
+    Next i
+
+    ' --- 2) V ve R sütunlarından "Fatura -> benzersiz Beyan listesi" oluştur ---
+    For i = 2 To lastRow
+        fVal = CStr(ws.Cells(i, "V").Value)
+        bVal = CStr(ws.Cells(i, "R").Value)
+        If fVal <> "" And bVal <> "" Then
+            If Not dictFatura.exists(fVal) Then
+                Set inner = CreateObject("Scripting.Dictionary")
+                inner.Add bVal, 1
+                dictFatura.Add fVal, inner
+            Else
+                If Not dictFatura(fVal).exists(bVal) Then dictFatura(fVal).Add bVal, 1
+            End If
+        End If
+    Next i
+
+    ' --- 3) Renk dizisi ve çıktı yazma ---
+    renkler = Array(vbGreen, vbYellow, vbCyan, vbMagenta, vbRed, RGB(255, 165, 0), _
+                   RGB(200, 200, 255), RGB(180, 230, 180), RGB(255, 220, 200), RGB(230, 230, 120))
+    renkIndex = 0
+    sonucSatir = 2
+
+    For Each fatura In dictFatura.Keys
+        ' Fatura Z sütununa
+        ws.Cells(sonucSatir, "Z").Value = fatura
+        aktifRenk = renkler(renkIndex)
+        ws.Cells(sonucSatir, "Z").Interior.Color = aktifRenk
+
+        sonucCol = 27 ' AA = 27
+
+        ' Her beyan için (benzersiz beyanlar)
+        For Each beyan In dictFatura(fatura).Keys
+            ' Eğer W'de böyle bir beyan varsa, karşılık gelen (benzersiz) X'leri al
+            If mapWtoXs.exists(beyan) Then
+                For Each xKey In mapWtoXs(beyan).Keys
+                    ' Çıktıya yaz
+                    ws.Cells(sonucSatir, sonucCol).Value = xKey
+                    ws.Cells(sonucSatir, sonucCol).Interior.Color = aktifRenk
+
+                    ' Orijinal satırlarda W=beyan ve X=xKey olan hücreleri RENKLENDİR
+                    For i = 2 To lastRow
+                        If CStr(ws.Cells(i, "W").Value) = CStr(beyan) And CStr(ws.Cells(i, "X").Value) = CStr(xKey) Then
+                            ws.Cells(i, "W").Interior.Color = aktifRenk
+                            ws.Cells(i, "X").Interior.Color = aktifRenk
+                        End If
+                    Next i
+
+                    sonucCol = sonucCol + 1
+                Next xKey
+            End If
+        Next beyan
+
+        ' Sonraki fatura için renk index
+        renkIndex = renkIndex + 1
+        If renkIndex > UBound(renkler) Then renkIndex = 0
+
+        sonucSatir = sonucSatir + 1
+    Next fatura
+
+    application.ScreenUpdating = True
+    MsgBox "İşlem tamamlandı. Tekilleştirme, eşleme ve renklendirme yapıldı.", vbInformation
+End Sub
+
+
+
+
+
+
+'4. İşlem: Aşağıdaki kod Gelen E Faturadan aldığımız excel kitabında W1 isimli hücreye Ödeme Tarihi, Z1'den itibaren olan 10 adet hücreye ise yükleme kodu ifadesini yazar.
+
+Sub faturabasliklari()
+    Dim ws As Worksheet
+    Dim i As Long
+    Set ws = ActiveSheet
+    
+    ' Sabit başlıklar
+    ws.Range("W1").Value = "Ödeme Tarihi"
+     
+    ' Z1 (24. sütun) › DU1 (125. sütun) aralığına KDV1..KDV100
+    For i = 1 To 10
+        ws.Cells(1, 24 + (i - 1)).Value = "YÜKLEME KODU" & i
+    Next i
+End Sub
+
+
+' 5. İşlem: Aşağıdaki kod Gümko Gümrük Müdürlüğü faturalarını SAP ZMM MASRAF girişine girmemizi sağlar.
+
+Sub ÇEKMEMASRAFI()
+    Dim SapGuiAuto As Object
+    Dim application As Object
+    Dim connection As Object
+    Dim session As Object
+   
+    ' SAP GUI oturumunu başlat
+    On Error Resume Next ' Hataları geçici olarak yok say
+    Set SapGuiAuto = GetObject("SAPGUI")
+    If SapGuiAuto Is Nothing Then
+        MsgBox "SAP GUI açık değil!", vbCritical
+        Exit Sub
+    End If
+    Set application = SapGuiAuto.GetScriptingEngine
+    If application Is Nothing Then
+        MsgBox "SAP Scripting motoru bulunamadı!", vbCritical
+        Exit Sub
+    End If
+
+    ' Bağlantıyı al
+    Set connection = application.Children(0)
+    If connection Is Nothing Then
+        MsgBox "Aktif bir SAP bağlantısı bulunamadı!", vbCritical
+        Exit Sub
+    End If
+
+    ' Oturumu al
+    Set session = connection.Children(0)
+    If session Is Nothing Then
+        MsgBox "SAP oturumu başlatılamadı!", vbCritical
+        Exit Sub
+    End If
+
+    ' SAP ekranını büyüt
+    session.findById("wnd[0]").maximize
+
+        deger1 = ActiveWorkbook.Sheets("Data").Cells(2, 5).Value
+        deger2 = ActiveWorkbook.Sheets("Data").Cells(2, 22).Value
+        deger3 = ActiveWorkbook.Sheets("Data").Cells(2, 9).Value
+        deger4 = ActiveWorkbook.Sheets("Data").Cells(2, 25).Value
+        deger5 = ActiveWorkbook.Sheets("Data").Cells(2, 26).Value
+        deger6 = ActiveWorkbook.Sheets("Data").Cells(2, 27).Value
+        deger7 = ActiveWorkbook.Sheets("Data").Cells(2, 28).Value
+        deger8 = ActiveWorkbook.Sheets("Data").Cells(2, 29).Value
+        deger9 = ActiveWorkbook.Sheets("Data").Cells(2, 30).Value
+        deger10 = ActiveWorkbook.Sheets("Data").Cells(2, 31).Value
+        deger11 = ActiveWorkbook.Sheets("Data").Cells(2, 32).Value
+        deger12 = ActiveWorkbook.Sheets("Data").Cells(2, 33).Value
+        deger13 = ActiveWorkbook.Sheets("Data").Cells(2, 23).Value
+      
+
+
+If Not IsObject(application) Then
+   Set SapGuiAuto = GetObject("SAPGUI")
+   Set application = SapGuiAuto.GetScriptingEngine
+End If
+If Not IsObject(connection) Then
+   Set connection = application.Children(0)
+End If
+If Not IsObject(session) Then
+   Set session = connection.Children(0)
+End If
+If IsObject(WScript) Then
+   WScript.ConnectObject session, "on"
+   WScript.ConnectObject application, "on"
+End If
+
+session.findById("wnd[0]").maximize
+session.findById("wnd[0]/usr/cmb/ITTR/IFT_S_COST_HEADER-CSRCE").Key = "3"
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/ctxt/ITTR/IFT_S_COST_HEADER-BLDAT").Text = deger1
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/txt/ITTR/IFT_S_COST_HEADER-XBLNR").Text = deger2
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/ctxt/ITTR/IFT_S_COST_HEADER-BUDAT").Text = deger1
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/txt/ITTR/IFT_S_COST_HEADER-WRBTR").Text = deger3
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/ctxt/ITTR/IFT_S_COST_HEADER-WAERS").Text = "try"
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/chk/ITTR/IFT_S_COST_HEADER-XMWST").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/chk/ITTR/IFT_S_COST_HEADER-XMWST").Selected = True
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/cmb/ITTR/IFT_S_COST_HEADER-MWSKZ").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/cmb/ITTR/IFT_S_COST_HEADER-MWSKZ").Key = "V5"
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/ctxt/ITTR/IFT_S_COST_HEADER-LIFNR").Text = "200611"
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0101/ctxt/ITTR/IFT_S_COST_HEADER-SGTXT").Text = "GÜMKO GÜMRÜK FİKTİF ÇEKME MASRAF FT."
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/cmb/ITTR/IFT_S_COST_HEADER-CTYPE").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/cmb/ITTR/IFT_S_COST_HEADER-CTYPE").Key = "24"
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").Text = deger4
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").caretPosition = 10
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").Text = deger5
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").caretPosition = 10
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").Text = deger6
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").caretPosition = 10
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").Text = deger7
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").caretPosition = 10
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").Text = deger8
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").caretPosition = 10
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").Text = deger9
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").caretPosition = 10
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").Text = deger10
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").caretPosition = 10
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").Text = deger11
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").caretPosition = 10
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").Text = deger12
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-VBELN").caretPosition = 10
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-DGTTR").Text = deger3
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-DGTTR").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/txt/ITTR/IFT_S_COST_HEADER-DGTTR").caretPosition = 8
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/btnBTN_ADIS").press
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/tbl/ITTR/IFT_COSTTC_ITEMS/txt/ITTR/IFT_S_COST_ITEMS-SGTXT[14,0]").Text = "GÜMKO GÜMRÜK FİKTİF ÇEKME MASRAF FT."
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/tbl/ITTR/IFT_COSTTC_ITEMS/txt/ITTR/IFT_S_COST_ITEMS-SGTXT[14,1]").Text = "GÜMKO GÜMRÜK FİKTİF ÇEKME MASRAF FT."
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/tbl/ITTR/IFT_COSTTC_ITEMS/txt/ITTR/IFT_S_COST_ITEMS-SGTXT[14,2]").Text = "GÜMKO GÜMRÜK FİKTİF ÇEKME MASRAF FT."
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/tbl/ITTR/IFT_COSTTC_ITEMS/txt/ITTR/IFT_S_COST_ITEMS-SGTXT[14,2]").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/subSUB_ITEMS:/ITTR/IFT_COST:0106/tabsTS_ITEMS/tabpTS_ITEMS_FC1/ssubTS_ITEMS_SCA:/ITTR/IFT_COST:0103/tbl/ITTR/IFT_COSTTC_ITEMS/txt/ITTR/IFT_S_COST_ITEMS-SGTXT[14,2]").caretPosition = 42
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC2").Select
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC2/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0102/ctxt/ITTR/IFT_S_COST_HEADER-ZFBDT").Text = deger13
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC2/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0102/ctxt/ITTR/IFT_S_COST_HEADER-ZFBDT").SetFocus
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC2/ssubTS_HEADER_SCA:/ITTR/IFT_COST:0102/ctxt/ITTR/IFT_S_COST_HEADER-ZFBDT").caretPosition = 8
+session.findById("wnd[0]").sendVKey 0
+session.findById("wnd[0]/usr/ssubSUB_HEADER_ITEM:/ITTR/IFT_COST:0100/ssubSUB_HEADER:/ITTR/IFT_COST:0107/tabsTS_HEADER/tabpTS_HEADER_FC1").Select
+
+End Sub
+
+
+
+
+
+
+
+
+
+
+
